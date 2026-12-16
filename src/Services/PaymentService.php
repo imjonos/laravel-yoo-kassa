@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Nos\Yookassa\Services;
 
+use Illuminate\Support\Facades\Log;
 use Nos\Yookassa\Enums\Currency;
 use Nos\Yookassa\Enums\PaymentStatus;
+use Nos\Yookassa\Exceptions\PaymentVerificationException;
 use Nos\Yookassa\Interfaces\Repositories\PaymentRepositoryInterface;
 use Nos\Yookassa\Models\YookassaPayment;
 use YooKassa\Client;
@@ -20,6 +22,7 @@ use YooKassa\Common\Exceptions\NotFoundException;
 use YooKassa\Common\Exceptions\ResponseProcessingException;
 use YooKassa\Common\Exceptions\TooManyRequestsException;
 use YooKassa\Common\Exceptions\UnauthorizedException;
+use YooKassa\Model\Payment\PaymentInterface;
 use YooKassa\Model\Receipt\ReceiptItem;
 
 /**
@@ -94,6 +97,48 @@ final class PaymentService
     public function find(string $id): ?YookassaPayment
     {
         return $this->paymentRepository->findByUuid($id);
+    }
+
+    public function getPayment(string $id): ?PaymentInterface
+    {
+        try {
+            return $this->client->getPaymentInfo($id);
+        } catch (\Throwable $e) {
+            $temporary = $this->isTemporaryVerificationError($e);
+
+            Log::warning(
+                $temporary
+                    ? 'YooKassa payment verification temporarily unavailable'
+                    : 'YooKassa payment verification failed',
+                [
+                    'payment_id' => $id,
+                    'error_class' => $e::class,
+                    'error_code' => $e->getCode(),
+                    'temporary' => $temporary,
+                ]
+            );
+
+            throw new PaymentVerificationException($temporary, 'YooKassa payment verification failed', $e);
+        }
+    }
+
+    private function isTemporaryVerificationError(\Throwable $e): bool
+    {
+        if ($e instanceof ApiConnectionException) {
+            return true;
+        }
+
+        if ($e instanceof TooManyRequestsException || $e instanceof InternalServerError || $e instanceof ResponseProcessingException) {
+            return true;
+        }
+
+        if ($e instanceof ApiException) {
+            $code = $e->getCode();
+
+            return $code === 429 || $code >= 500;
+        }
+
+        return false;
     }
 
     public function setStatus(string $id, PaymentStatus $status): bool

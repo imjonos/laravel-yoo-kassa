@@ -20,10 +20,14 @@ final class IndexRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'type' => ['string', 'required'],
-            'event' => ['string', 'required'],
-            'object' => ['array', 'required'],
-
+            'type' => ['required', 'string', 'in:notification'],
+            'event' => ['required', 'string', 'in:payment.succeeded,payment.waiting_for_capture,payment.canceled'],
+            'object' => ['required', 'array'],
+            'object.id' => ['required', 'string', 'uuid'],
+            'object.status' => ['required', 'string', 'in:succeeded,waiting_for_capture,canceled'],
+            'object.amount' => ['required', 'array'],
+            'object.amount.value' => ['required', 'numeric', 'gt:0'],
+            'object.amount.currency' => ['required', 'string', 'size:3'],
         ];
     }
 }

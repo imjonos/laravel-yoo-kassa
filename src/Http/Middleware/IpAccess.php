@@ -37,14 +37,43 @@ final class IpAccess
     private function ipInRange(string $ip, string $range): bool
     {
         if (!str_contains($range, '/')) {
-            $range .= '/32';
+            $range .= str_contains($range, ':') ? '/128' : '/32';
         }
         [$range, $netmask] = explode('/', $range, 2);
-        $range_decimal = ip2long($range);
-        $ip_decimal = ip2long($ip);
-        $wildcard_decimal = pow(2, (32 - $netmask)) - 1;
-        $netmask_decimal = ~$wildcard_decimal;
+        $netmask = (int) $netmask;
 
-        return (($ip_decimal & $netmask_decimal) == ($range_decimal & $netmask_decimal));
+        $ipBinary = inet_pton($ip);
+        $rangeBinary = inet_pton($range);
+
+        if ($ipBinary === false || $rangeBinary === false) {
+            return false;
+        }
+
+        if (strlen($ipBinary) !== strlen($rangeBinary)) {
+            return false;
+        }
+
+        $addressLength = strlen($ipBinary);
+        $bits = $addressLength * 8;
+
+        if ($netmask < 0 || $netmask > $bits) {
+            return false;
+        }
+
+        $fullBytes = intdiv($netmask, 8);
+        $remainingBits = $netmask % 8;
+
+        if (substr($ipBinary, 0, $fullBytes) !== substr($rangeBinary, 0, $fullBytes)) {
+            return false;
+        }
+
+        if ($remainingBits > 0 && $fullBytes < $addressLength) {
+            $mask = 0xFF << (8 - $remainingBits);
+            if ((ord($ipBinary[$fullBytes]) & $mask) !== (ord($rangeBinary[$fullBytes]) & $mask)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

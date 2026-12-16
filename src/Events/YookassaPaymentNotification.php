@@ -16,7 +16,8 @@ final class YookassaPaymentNotification
     use SerializesModels;
 
     public function __construct(
-        public YookassaPayment $payment
+        public YookassaPayment $payment,
+        public bool $statusChanged = false
     ) {
     }
 }
