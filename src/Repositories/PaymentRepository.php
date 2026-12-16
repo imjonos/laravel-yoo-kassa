@@ -27,4 +27,12 @@ final class PaymentRepository extends EloquentRepository implements PaymentRepos
         return $this->getModel()
             ->find($id);
     }
+
+    public function findByUuidForUpdate(string $id): ?YookassaPayment
+    {
+        return $this->getModel()
+            ->whereKey($id)
+            ->lockForUpdate()
+            ->first();
+    }
 }

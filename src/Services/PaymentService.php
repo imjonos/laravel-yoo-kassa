@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Nos\Yookassa\Services;
 
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Nos\Yookassa\Enums\Currency;
 use Nos\Yookassa\Enums\PaymentStatus;
+use Nos\Yookassa\Exceptions\PaymentStatusUpdateException;
 use Nos\Yookassa\Exceptions\PaymentVerificationException;
 use Nos\Yookassa\Interfaces\Repositories\PaymentRepositoryInterface;
 use Nos\Yookassa\Models\YookassaPayment;
@@ -151,6 +153,156 @@ final class PaymentService
         }
 
         return false;
+    }
+
+    /**
+     * @return array{payment: ?YookassaPayment, statusChanged: bool, shouldDispatch: bool, amountMismatch: bool}
+     */
+    public function applyVerifiedStatus(string $id, PaymentStatus $status, PaymentInterface $remote): array
+    {
+        return DB::transaction(function () use ($id, $status, $remote): array {
+            $payment = $this->paymentRepository->findByUuidForUpdate($id);
+            if ($payment === null) {
+                return [
+                    'payment' => null,
+                    'statusChanged' => false,
+                    'shouldDispatch' => false,
+                    'amountMismatch' => false,
+                ];
+            }
+
+            if ($status === PaymentStatus::SUCCEEDED && !$this->amountsMatch($payment, $remote)) {
+                Log::warning('YooKassa payment amount mismatch', [
+                    'payment_id' => $id,
+                    'local_amount' => (string) $payment->amount,
+                    'local_currency' => (string) $payment->currency,
+                    'remote_amount' => (string) $remote->getAmount()?->getValue(),
+                    'remote_currency' => (string) $remote->getAmount()?->getCurrency(),
+                ]);
+
+                return [
+                    'payment' => $payment,
+                    'statusChanged' => false,
+                    'shouldDispatch' => false,
+                    'amountMismatch' => true,
+                ];
+            }
+
+            $effectiveStatus = $status;
+            if (!$this->isTransitionAllowed($payment->status, $status)) {
+                $effectiveStatus = PaymentStatus::tryFrom((string) $payment->status);
+
+                Log::warning('Ignoring forbidden YooKassa payment status transition', [
+                    'payment_id' => $id,
+                    'local_status' => $payment->status,
+                    'remote_status' => $status->value,
+                ]);
+            }
+
+            $changed = $effectiveStatus !== null && $payment->status !== $effectiveStatus->value;
+            if ($changed) {
+                if (!$this->paymentRepository->updateByUuid($id, ['status' => $effectiveStatus->value])) {
+                    throw new PaymentStatusUpdateException('Failed to update YooKassa payment status');
+                }
+                $payment->refresh();
+            }
+
+            $shouldDispatch = $changed
+                || ($status === PaymentStatus::SUCCEEDED
+                    && $effectiveStatus === PaymentStatus::SUCCEEDED);
+
+            return [
+                'payment' => $payment,
+                'statusChanged' => $changed,
+                'shouldDispatch' => $shouldDispatch,
+                'amountMismatch' => false,
+            ];
+        });
+    }
+
+    private function isTransitionAllowed(?string $currentStatus, PaymentStatus $nextStatus): bool
+    {
+        if ($currentStatus === $nextStatus->value) {
+            return true;
+        }
+
+        if ($currentStatus === null) {
+            return true;
+        }
+
+        if ($currentStatus === PaymentStatus::PENDING->value) {
+            return true;
+        }
+
+        if ($currentStatus === PaymentStatus::WAITING_FOR_CAPTURE->value) {
+            return $nextStatus === PaymentStatus::SUCCEEDED
+                || $nextStatus === PaymentStatus::CANCELED;
+        }
+
+        return false;
+    }
+
+    private function amountsMatch(YookassaPayment $local, PaymentInterface $remote): bool
+    {
+        $remoteAmount = $remote->getAmount();
+        if ($remoteAmount === null) {
+            return false;
+        }
+
+        $localCurrency = strtoupper((string) $local->currency);
+        $remoteCurrency = strtoupper((string) $remoteAmount->getCurrency());
+        if ($localCurrency === '' || $localCurrency !== $remoteCurrency) {
+            return false;
+        }
+
+        $scale = $this->fractionDigits($localCurrency);
+        $localMinorUnits = $this->localMinorUnits($local->amount, $scale);
+        $remoteMinorUnits = $this->decimalMinorUnits((string) $remoteAmount->getValue(), $scale);
+
+        return $localMinorUnits !== null
+            && $remoteMinorUnits !== null
+            && $localMinorUnits === $remoteMinorUnits;
+    }
+
+    private function fractionDigits(string $currency): int
+    {
+        return match ($currency) {
+            'JPY', 'KRW' => 0,
+            default => 2,
+        };
+    }
+
+    private function localMinorUnits(mixed $amount, int $scale): ?int
+    {
+        if (!is_numeric($amount)) {
+            return null;
+        }
+
+        return $this->decimalMinorUnits(number_format((float) $amount, $scale, '.', ''), $scale);
+    }
+
+    private function decimalMinorUnits(string $value, int $scale): ?int
+    {
+        $value = trim($value);
+        if (!preg_match('/^\d+(?:\.\d+)?$/', $value)) {
+            return null;
+        }
+
+        $parts = explode('.', $value, 2);
+        $whole = $parts[0];
+        $fraction = $parts[1] ?? '';
+
+        if (strlen($fraction) > $scale) {
+            if (trim(substr($fraction, $scale), '0') !== '') {
+                return null;
+            }
+            $fraction = substr($fraction, 0, $scale);
+        }
+
+        $fraction = str_pad($fraction, $scale, '0');
+        $factor = 10 ** $scale;
+
+        return ((int) $whole) * $factor + (int) ($fraction === '' ? '0' : $fraction);
     }
 
     public function setStatus(string $id, PaymentStatus $status): bool

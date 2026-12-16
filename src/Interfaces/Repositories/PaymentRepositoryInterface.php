@@ -12,4 +12,6 @@ interface PaymentRepositoryInterface extends EloquentRepositoryInterface
     public function updateByUuid(string $id, array $data): bool;
 
     public function findByUuid(string $id): ?YookassaPayment;
+
+    public function findByUuidForUpdate(string $id): ?YookassaPayment;
 }
