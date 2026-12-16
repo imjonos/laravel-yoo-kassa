@@ -99,10 +99,10 @@ final class PaymentService
         return $this->paymentRepository->findByUuid($id);
     }
 
-    public function getPayment(string $id): ?PaymentInterface
+    public function getPayment(string $id): PaymentInterface
     {
         try {
-            return $this->client->getPaymentInfo($id);
+            $payment = $this->client->getPaymentInfo($id);
         } catch (\Throwable $e) {
             $temporary = $this->isTemporaryVerificationError($e);
 
@@ -120,6 +120,18 @@ final class PaymentService
 
             throw new PaymentVerificationException($temporary, 'YooKassa payment verification failed', $e);
         }
+
+        if ($payment === null) {
+            Log::warning('YooKassa payment verification failed', [
+                'payment_id' => $id,
+                'error_code' => 0,
+                'temporary' => false,
+            ]);
+
+            throw new PaymentVerificationException(false, 'YooKassa payment verification failed');
+        }
+
+        return $payment;
     }
 
     private function isTemporaryVerificationError(\Throwable $e): bool

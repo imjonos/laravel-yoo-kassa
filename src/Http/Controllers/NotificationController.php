@@ -59,10 +59,6 @@ final class NotificationController extends BaseController
             );
         }
 
-        if ($remote === null) {
-            return response()->json(['message' => 'Verification failed'], 400);
-        }
-
         $remoteStatus = $remote->getStatus();
         $status = $remoteStatus === null ? null : PaymentStatus::tryFrom($remoteStatus);
         if ($status === null) {
